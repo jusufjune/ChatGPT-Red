@@ -1,0 +1,184 @@
+name: Build ChatGPT Red APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+env:
+  APP_ID: com.yusuf.chatgptred
+  APP_NAME: ChatGPT Red
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Create Capacitor project
+        run: |
+          mkdir -p app/www
+          cd app
+          cat > package.json <<'EOF'
+          {
+            "name": "chatgpt-red",
+            "version": "1.0.0",
+            "private": true,
+            "dependencies": {
+              "@capacitor/android": "^6.1.0",
+              "@capacitor/cli": "^6.1.0",
+              "@capacitor/core": "^6.1.0"
+            }
+          }
+          EOF
+          cat > capacitor.config.json <<EOF
+          {
+            "appId": "${APP_ID}",
+            "appName": "${APP_NAME}",
+            "webDir": "www",
+            "server": {
+              "url": "https://chatgpt.com",
+              "cleartext": false,
+              "allowNavigation": [
+                "chatgpt.com",
+                "*.chatgpt.com",
+                "openai.com",
+                "*.openai.com",
+                "accounts.google.com",
+                "appleid.apple.com"
+              ]
+            },
+            "android": {
+              "allowMixedContent": false
+            }
+          }
+          EOF
+          cat > www/index.html <<'EOF'
+          <!doctype html>
+          <html lang="id">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+            <meta name="theme-color" content="#c80303">
+            <title>ChatGPT Red</title>
+            <style>
+              * { box-sizing: border-box }
+              html, body { margin: 0; width: 100%; height: 100%; background: #c80303; }
+              body { display: grid; place-items: center; color: white; font: 16px system-ui, sans-serif; }
+              .loading { text-align: center; padding: 24px; }
+              .mark { width: 84px; height: 84px; margin: 0 auto 18px; border-radius: 24px;
+                      background: white; color: #c80303; display:grid; place-items:center;
+                      font-size: 42px; font-weight: 800; }
+              p { opacity: .85 }
+            </style>
+          </head>
+          <body>
+            <main class="loading">
+              <div class="mark">✳</div>
+              <strong>ChatGPT Red</strong>
+              <p>Membuka ChatGPT…</p>
+            </main>
+          </body>
+          </html>
+          EOF
+
+      - name: Install and add Android platform
+        working-directory: app
+        run: |
+          npm install
+          npx cap add android
+          npx cap sync android
+          python3 - <<'PYMANIFEST'
+          import xml.etree.ElementTree as ET
+          path = "android/app/src/main/AndroidManifest.xml"
+          tree = ET.parse(path)
+          root = tree.getroot()
+          ns = "http://schemas.android.com/apk/res/android"
+          ET.register_namespace("android", ns)
+          wanted = {"android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"}
+          existing = {node.attrib.get("{" + ns + "}name") for node in root.findall("uses-permission")}
+          for permission in sorted(wanted - existing):
+              node = ET.Element("uses-permission")
+              node.set("{" + ns + "}name", permission)
+              root.insert(0, node)
+          tree.write(path, encoding="utf-8", xml_declaration=True)
+          PYMANIFEST
+          mkdir -p android/app/src/main/res/xml
+          python3 - <<'PYPATHS'
+          import xml.etree.ElementTree as ET
+          path = "android/app/src/main/res/xml/chatgpt_file_paths.xml"
+          with open(path, "w", encoding="utf-8") as f:
+              f.write('<?xml version="1.0" encoding="utf-8"?>\n'
+                      '<paths>\n'
+                      '    <files-path name="chatgpt_library" path="ChatGPTLibrary/" />\n'
+                      '</paths>\n')
+          ET.parse(path)  # gagal di sini jika XML rusak
+          PYPATHS
+          python3 - <<'PYPROVIDER'
+          import xml.etree.ElementTree as ET
+          path = "android/app/src/main/AndroidManifest.xml"
+          tree = ET.parse(path); root = tree.getroot()
+          ns = "http://schemas.android.com/apk/res/android"
+          ET.register_namespace("android", ns)
+          app = root.find("application")
+          if app is None: raise SystemExit("application element missing")
+          for old in list(app.findall("provider")):
+              if old.attrib.get("{"+ns+"}authorities", "").endswith(".fileprovider"):
+                  app.remove(old)
+          p = ET.SubElement(app, "provider")
+          p.set("{"+ns+"}name", "androidx.core.content.FileProvider")
+          p.set("{"+ns+"}authorities", "${applicationId}.fileprovider")
+          p.set("{"+ns+"}exported", "false")
+          p.set("{"+ns+"}grantUriPermissions", "true")
+          m = ET.SubElement(p, "meta-data")
+          m.set("{"+ns+"}name", "android.support.FILE_PROVIDER_PATHS")
+          m.set("{"+ns+"}resource", "@xml/chatgpt_file_paths")
+          tree.write(path, encoding="utf-8", xml_declaration=True)
+          PYPROVIDER
+
+      - name: Install Android download support
+        working-directory: app
+        run: |
+          for N in MainActivity FileSaver NameFix; do
+            test -f "../$N.java" || { echo "::error::$N.java tidak ditemukan"; exit 1; }
+          done
+          D=$(dirname "$(find android/app/src/main/java -name MainActivity.java | head -n 1)")
+          for N in MainActivity FileSaver NameFix; do
+            sed "s/APP_ID_PLACEHOLDER/$APP_ID/g" "../$N.java" > "$D/$N.java"
+          done
+
+      - name: Install app icon
+        working-directory: app
+        run: |
+          test -f ../icon-only.png
+          python3 -m pip install --quiet pillow
+          python3 ../pasang_ikon.py
+
+      - name: Pasang kunci tanda tangan tetap
+        env:
+          KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          test -n "$KEYSTORE_B64" || { echo "::error::Secret DEBUG_KEYSTORE_B64 belum diisi"; exit 1; }
+          mkdir -p "$HOME/.android"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey
+
+      - name: Build debug APK
+        working-directory: app/android
+        run: ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: chatgpt-red-apk
+          path: app/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
